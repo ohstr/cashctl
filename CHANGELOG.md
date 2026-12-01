@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0-rc.15]
+
+### Changed
+
+- Bumps `github.com/ohstr/nmilat` to `v0.5.0-rc.55`: messages a relay sends are
+  size-limited, so a hostile relay cannot exhaust memory.
+  ([#176](https://github.com/ohstr/cashctl/pull/176))
+
+### Security
+
+- Updates gorilla/websocket to the release with random mask keys (GO-2026-6278).
+  ([#176](https://github.com/ohstr/cashctl/pull/176))
+
 ## [0.7.0-rc.14]
 
 ### Added
