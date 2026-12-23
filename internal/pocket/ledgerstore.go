@@ -24,8 +24,8 @@ import (
 // construction.
 //
 // Only persistence swaps:
-//   - Save() (below) persists the embedded ledger to the pocket instead of
-//     cashctl.db — one atomic transaction over the NIP-44-sealed faithful tables
+//   - Save() (save.go) persists the embedded ledger to the pocket instead of
+//     cashctl.db — the changed rows, in one atomic transaction over the NIP-44-sealed faithful tables
 //     (entries_full/pending_calls/handoffs), encrypt-to-self so no secret is ever
 //     cleartext at rest (the plan's risk 17).
 //   - Open loads the in-memory ledger back from those sealed tables, byte-identical.
@@ -33,18 +33,15 @@ import (
 //     (overriding the embedded ledger's cashctl.db-backed ones).
 //
 // The pure-NIP-CP 9525 projection into pocket.db (the universal/syncable copy that
-// P5 sync / P6 serve consume) is a tracked follow-up — see Save. It is NOT needed
+// P5 sync / P6 serve consume) is written by Project. It is NOT needed
 // for cmd correctness: the sealed tables are cmd's source of truth and reload the
 // in-memory ledger faithfully.
 type LedgerStore struct {
 	*ledger.Ledger
 	p   *Pocket
 	ctx context.Context
-	// version is the store_version this store loaded at (optimistic concurrency,
-	// #14). Save passes it to PersistLedger's compare-and-set and advances it on
-	// success, so a concurrent process that wrote in between is refused rather than
-	// clobbered.
-	version int64
+	// base is what Save diffs against (save.go).
+	base *baseline
 }
 
 var _ ledger.Store = (*LedgerStore)(nil)
@@ -62,17 +59,12 @@ func OpenLedgerStore(ctx context.Context, dir, userPriv, chain string) (*LedgerS
 	if err != nil {
 		return nil, err
 	}
-	l, err := loadLedger(p)
+	s, err := newLedgerStore(ctx, p)
 	if err != nil {
 		p.Close()
 		return nil, err
 	}
-	version, err := p.Cache.StoreVersion()
-	if err != nil {
-		p.Close()
-		return nil, err
-	}
-	return &LedgerStore{Ledger: l, p: p, ctx: ctx, version: version}, nil
+	return s, nil
 }
 
 // Close releases the underlying pocket (the bbolt single-writer lock + the
@@ -119,169 +111,77 @@ func zapRowBetter(a ledger.Entry, ai int, b ledger.Entry, bi int) bool {
 
 // loadLedger reconstructs the in-memory *ledger.Ledger from the faithful sealed
 // tables (byte-identical: ids, linkage, and the cashctl-only fields the NIP-CP
-// 9525 cannot carry). Order is deterministic (sorted by id) so a reload is stable.
-func loadLedger(p *Pocket) (*ledger.Ledger, error) {
+// 9525 cannot carry), with the baseline Save diffs against. Entries and calls
+// keep the order they were first saved in.
+func loadLedger(p *Pocket) (*ledger.Ledger, *baseline, error) {
 	priv, pub := p.userPriv, p.userPub
 	fbPriv, fbPub := p.fallbackPriv, p.fallbackPub
+	l := &ledger.Ledger{}
+	base := &baseline{
+		entries:  map[string]baseRow[ledger.Entry]{},
+		calls:    map[string]baseRow[ledger.Call]{},
+		handoffs: map[int64]baseRow[ledger.Handoff]{},
+	}
 
-	sealedEntries, err := p.Cache.SealedEntries()
+	blobs, err := p.Cache.sealedInOrder("entries_full")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	entries := make([]ledger.Entry, 0, len(sealedEntries))
-	for _, blob := range sealedEntries {
-		e, err := openEntryFB(blob, priv, pub, fbPriv, fbPub)
-		if err != nil {
-			return nil, err
+	for _, blob := range blobs {
+		e, err := openEntry(blob, priv, pub)
+		fallback := err != nil
+		if fallback {
+			if e, err = openEntryFB(blob, priv, pub, fbPriv, fbPub); err != nil {
+				return nil, nil, err
+			}
 		}
-		entries = append(entries, e)
+		l.Entries = append(l.Entries, e)
+		base.entries[e.ID] = baseRow[ledger.Entry]{clone(e), blob, fallback}
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	// 0.7.0 and earlier rewrote the table sorted by id, so the time received
+	// orders those; rows of one second keep the table's order.
+	sort.SliceStable(l.Entries, func(i, j int) bool { return l.Entries[i].ReceivedAt < l.Entries[j].ReceivedAt })
 
-	sealedCalls, err := p.Cache.SealedCalls()
-	if err != nil {
-		return nil, err
+	if blobs, err = p.Cache.sealedInOrder("pending_calls"); err != nil {
+		return nil, nil, err
 	}
-	calls := make([]ledger.Call, 0, len(sealedCalls))
-	for _, blob := range sealedCalls {
-		c, err := openCallFB(blob, priv, pub, fbPriv, fbPub)
-		if err != nil {
-			return nil, err
+	for _, blob := range blobs {
+		c, err := openCall(blob, priv, pub)
+		fallback := err != nil
+		if fallback {
+			if c, err = openCallFB(blob, priv, pub, fbPriv, fbPub); err != nil {
+				return nil, nil, err
+			}
 		}
-		calls = append(calls, c)
+		l.Calls = append(l.Calls, c)
+		base.calls[c.RequestID] = baseRow[ledger.Call]{clone(c), blob, fallback}
 	}
-	sort.Slice(calls, func(i, j int) bool { return calls[i].RequestID < calls[j].RequestID })
+	sort.SliceStable(l.Calls, func(i, j int) bool { return l.Calls[i].CreatedAt < l.Calls[j].CreatedAt })
 
-	sealedHandoffs, err := p.Cache.SealedHandoffs()
-	if err != nil {
-		return nil, err
+	if blobs, err = p.Cache.sealedInOrder("handoffs"); err != nil {
+		return nil, nil, err
 	}
-	handoffs := make([]ledger.Handoff, 0, len(sealedHandoffs))
-	for _, blob := range sealedHandoffs {
-		h, err := openHandoffFB(blob, priv, pub, fbPriv, fbPub)
-		if err != nil {
-			return nil, err
+	for _, blob := range blobs {
+		h, err := openHandoff(blob, priv, pub)
+		fallback := err != nil
+		if fallback {
+			if h, err = openHandoffFB(blob, priv, pub, fbPriv, fbPub); err != nil {
+				return nil, nil, err
+			}
 		}
-		handoffs = append(handoffs, h)
+		l.Handoffs = append(l.Handoffs, h)
+		base.handoffs[h.ID] = baseRow[ledger.Handoff]{clone(h), blob, fallback}
 	}
-	sort.Slice(handoffs, func(i, j int) bool { return handoffs[i].ID < handoffs[j].ID })
 
 	// History (cashctl wallet history) is display-only: load it best-effort so a
-	// decode hiccup never fails the funds load. Empty log → no row → nil History.
-	var history []ledger.HistoryEntry
+	// decode hiccup never fails the funds load.
 	if blob, ok, herr := p.Cache.SealedHistory(); herr == nil && ok {
 		if h, oerr := openHistoryLogFB(blob, priv, pub, fbPriv, fbPub); oerr == nil {
-			history = h
+			l.History = h
 		}
 	}
-
-	// A directly-constructed &Ledger{} (the pattern every unit test uses) has nil
-	// diff-tracking maps; its methods tolerate that, and its own Save() — which
-	// would diff against those maps — is never called (LedgerStore.Save overrides).
-	return &ledger.Ledger{Entries: entries, Calls: calls, Handoffs: handoffs, History: history}, nil
-}
-
-// Save persists the embedded in-memory ledger to the pocket — the one new
-// funds-critical function. It writes the full current state to the NIP-44-sealed
-// faithful tables in ONE atomic transaction (PersistLedger), matching the old
-// ledger's atomic whole-table Save: a crash mid-save leaves the previous durable
-// state intact, never a half (e.g. a source spent with its pending call not yet
-// durable). cmd's write-ahead invariant holds because cmd calls AddCall(c) then
-// Save() before the wire call, so the pending call is sealed+durable before the
-// money moves.
-//
-// Handoff ids: a freshly-added handoff has id 0; this assigns stable sequential
-// ids (as the old Save did) so reloads are stable and a recipient token is never
-// lost.
-//
-// TODO(follow-up: interop projection) — also project held bills to pure-NIP-CP
-// 9525s in pocket.db (the universal/syncable copy P5 sync / P6 serve consume).
-// Deferred deliberately: a correct projection needs state/rev handling (held →
-// close/tombstone) that is non-trivial, and it is NOT needed for cmd correctness
-// (the sealed tables above are the source of truth). Until then a migrated
-// command's pocket.db is empty; the faithful cache is authoritative.
-func (s *LedgerStore) Save() error {
-	priv, pub := s.p.userPriv, s.p.userPub
-	now := time.Now().Unix()
-
-	var maxHandoffID int64
-	for _, h := range s.Handoffs {
-		if h.ID > maxHandoffID {
-			maxHandoffID = h.ID
-		}
-	}
-
-	entries := make([]SealedEntry, 0, len(s.Entries))
-	for _, e := range s.Entries {
-		blob, err := sealEntry(e, priv, pub)
-		if err != nil {
-			return err
-		}
-		entries = append(entries, SealedEntry{ID: e.ID, W: e.WalletPubkey, Sealed: blob})
-	}
-
-	calls := make([]SealedCall, 0, len(s.Calls))
-	for _, c := range s.Calls {
-		blob, err := sealCall(c, priv, pub)
-		if err != nil {
-			return err
-		}
-		calls = append(calls, SealedCall{RequestID: c.RequestID, Sealed: blob})
-	}
-
-	handoffs := make([]SealedHandoff, 0, len(s.Handoffs))
-	for i := range s.Handoffs {
-		if s.Handoffs[i].ID == 0 {
-			maxHandoffID++
-			s.Handoffs[i].ID = maxHandoffID // stable id, as the old Save assigned
-		}
-		blob, err := sealHandoff(s.Handoffs[i], priv, pub)
-		if err != nil {
-			return err
-		}
-		handoffs = append(handoffs, SealedHandoff{ID: s.Handoffs[i].ID, Sealed: blob})
-	}
-
-	// Staged orders/withdrawals (StageOrder/StageWithdrawal) are flushed in the SAME
-	// PersistLedger tx as the calls, so an order/withdrawal and the call that places
-	// it are durable together (the old ledger wrote them in one tx; ledger.go:732).
-	stagedOrders := make([]SealedOrderRow, 0, len(s.StagedOrders()))
-	for _, o := range s.StagedOrders() {
-		blob, err := sealOrder(o, priv, pub)
-		if err != nil {
-			return err
-		}
-		stagedOrders = append(stagedOrders, SealedOrderRow{OrderID: o.OrderID, CallID: o.CallID, Sealed: blob})
-	}
-	stagedWithdrawals := make([]SealedWithdrawalRow, 0, len(s.StagedWithdrawals()))
-	for _, w := range s.StagedWithdrawals() {
-		blob, err := sealWithdrawal(w, priv, pub)
-		if err != nil {
-			return err
-		}
-		stagedWithdrawals = append(stagedWithdrawals, SealedWithdrawalRow{WithdrawalID: w.WithdrawalID, CallID: w.CallID, Sealed: blob})
-	}
-
-	// The action log is snapshotted as one sealed blob; an empty log seals nothing
-	// (sealHistoryLog can't round-trip an empty slice) and writes no row.
-	historyBlob := ""
-	if len(s.History) > 0 {
-		b, herr := sealHistoryLog(s.History, priv, pub)
-		if herr != nil {
-			return herr
-		}
-		historyBlob = b
-	}
-
-	newVersion, err := s.p.Cache.PersistLedger(entries, calls, handoffs, stagedOrders, stagedWithdrawals, historyBlob, now, s.version)
-	if err != nil {
-		return err
-	}
-	s.version = newVersion
-	// Staged are now durable; clear them (as the old ledger clears after its tx).
-	s.DropStagedOrders()
-	s.DropStagedWithdrawals()
-	return nil
+	base.history = len(l.History)
+	return l, base, nil
 }
 
 // ---- orders / withdrawals (a separate lazily-loaded funds collection, read &

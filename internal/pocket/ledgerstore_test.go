@@ -201,7 +201,7 @@ func TestOpenKeylessThenInitFallback(t *testing.T) {
 		t.Fatalf("full Open after init: %v", err)
 	}
 	defer p.Close()
-	l, err := loadLedger(p)
+	l, _, err := loadLedger(p)
 	if err != nil {
 		t.Fatalf("loadLedger on a full-Open Pocket BRICKED after init (deviceFallback not wired into Open?): %v", err)
 	}
