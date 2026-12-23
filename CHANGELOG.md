@@ -1,5 +1,182 @@
 # Changelog
 
+## [0.7.0]
+
+Mint, order, zap and withdraw cash, keep it in a Cash Pocket, and recover any
+call whose reply was lost. 0.7.0 can't read a 0.5.0 wallet: move your funds out
+before upgrading, as described under Changed.
+
+### Added
+
+- Adds `cash mint`, which mints a bill over a `cashhub1` connection.
+  ([#133](https://github.com/ohstr/cashctl/pull/133))
+- Adds `cash order place|show|watch|settle`, which buys cash over a `cashorder1`
+  connection, paid over Lightning or on-chain.
+  ([#136](https://github.com/ohstr/cashctl/pull/136), [#145](https://github.com/ohstr/cashctl/pull/145),
+  [#149](https://github.com/ohstr/cashctl/pull/149))
+- Adds `cash withdraw`, which pays a bill out to an on-chain address after you
+  confirm the exact quote, then follows the payout. A payout the Hub cancels
+  comes back as a new bill.
+  ([#137](https://github.com/ohstr/cashctl/pull/137), [#146](https://github.com/ohstr/cashctl/pull/146),
+  [#149](https://github.com/ohstr/cashctl/pull/149))
+- Adds Cash Zaps: `cash zap send` pays one, `receive` claims one (`--zap-event`
+  or `--find-zap`), and `cash minters` lists the minters you trust.
+  `cash zap-info publish` tells senders which chains, minters and relays you
+  accept.
+  ([#135](https://github.com/ohstr/cashctl/pull/135), [#142](https://github.com/ohstr/cashctl/pull/142),
+  [#163](https://github.com/ohstr/cashctl/pull/163), [#170](https://github.com/ohstr/cashctl/pull/170))
+- Adds the Cash Pocket, which holds your bills in `pocket-cache.db` and
+  `pocket.db` beside `cashctl.db`: `cash pocket balance`, `entries`, `export` and `import`. Only
+  `cash pocket sync` (your relays) and `cash pocket serve` (another device) use
+  the network.
+  ([#170](https://github.com/ohstr/cashctl/pull/170))
+- Adds `cash discover`, which finds Hubs and circles listed on Nostr relays,
+  checks an offer with its Hub, then orders from it or joins it; you can also
+  recommend or report one.
+  ([#138](https://github.com/ohstr/cashctl/pull/138), [#144](https://github.com/ohstr/cashctl/pull/144))
+- Adds `cash settle` (also `settle`), which finishes calls whose reply never
+  came. Every transfer, merge and re-key is written down before it is sent, so
+  an interrupted one can't lose a secret or pay twice.
+  ([#24](https://github.com/ohstr/cashctl/pull/24), [#130](https://github.com/ohstr/cashctl/pull/130),
+  [#131](https://github.com/ohstr/cashctl/pull/131), [#147](https://github.com/ohstr/cashctl/pull/147))
+- Adds `redeem --all`, `redeem --amount <n>` and a repeatable `--token`, to
+  redeem several bills at once.
+  ([#24](https://github.com/ohstr/cashctl/pull/24), [#38](https://github.com/ohstr/cashctl/pull/38))
+- Adds receiving, redeeming and sending bills addressed to a web identity, such
+  as an `x` or `discord` account, with `receive --as connection-key:…`.
+  ([#142](https://github.com/ohstr/cashctl/pull/142), [#168](https://github.com/ohstr/cashctl/pull/168),
+  [39d2758](https://github.com/ohstr/cashctl/commit/39d2758))
+- Adds `circle request rotate|freeze|unfreeze`, a signed request the circle's
+  host submits for you, and `wallet delete` for a circle wallet you no longer
+  need.
+  ([#147](https://github.com/ohstr/cashctl/pull/147))
+- Adds `join --max-receive` and `--backup-file`; `connect add` registers the
+  wallet again from that file.
+  ([#132](https://github.com/ohstr/cashctl/pull/132), [#141](https://github.com/ohstr/cashctl/pull/141))
+- Adds `wallet import-cashkit <backup-file>`, which restores cash notes from a
+  cashkit backup into an empty wallet.
+  ([#160](https://github.com/ohstr/cashctl/pull/160))
+- Adds `-` to `receive`, `connect add`, `join` and other commands that take a
+  secret, to read it from stdin, and `CASHCTL_AS` in place of `--as`.
+  ([#34](https://github.com/ohstr/cashctl/pull/34), [#116](https://github.com/ohstr/cashctl/pull/116))
+- Adds proof of work for Hubs whose relays ask for it, capped by `--pow-max`,
+  `CASHCTL_POW_MAX` or `config set pow_max_difficulty` (default 28).
+  ([#134](https://github.com/ohstr/cashctl/pull/134), [#145](https://github.com/ohstr/cashctl/pull/145))
+- Adds every cash note you hand out to `wallet history` with its status, so an
+  unclaimed one can be sent again with `--show-secrets`. `wallet balance` lists
+  unclaimed notes outside the total.
+  ([#82](https://github.com/ohstr/cashctl/pull/82), [#87](https://github.com/ohstr/cashctl/pull/87))
+- Adds a `reason` to `--json` errors, and `cash_hub`, `kind` and `payment_hash`
+  to the output of the commands they concern.
+  ([#85](https://github.com/ohstr/cashctl/pull/85), [#87](https://github.com/ohstr/cashctl/pull/87),
+  [#132](https://github.com/ohstr/cashctl/pull/132))
+- Adds `cashhub1`, `cashorder1`, `npub1`, Cash Zaps, withdraw quotes and
+  on-chain addresses to `decode`, and signature checks to its output.
+  ([#85](https://github.com/ohstr/cashctl/pull/85), [#128](https://github.com/ohstr/cashctl/pull/128),
+  [#135](https://github.com/ohstr/cashctl/pull/135), [#136](https://github.com/ohstr/cashctl/pull/136),
+  [#146](https://github.com/ohstr/cashctl/pull/146))
+- Adds `cashctl skills list|show|install`, the agent skills that match your
+  cashctl version; `install` needs `--dir`.
+  ([#58](https://github.com/ohstr/cashctl/pull/58), [#67](https://github.com/ohstr/cashctl/pull/67))
+- Adds `--version`.
+  ([#85](https://github.com/ohstr/cashctl/pull/85))
+
+### Changed
+
+- **Breaking:** Refuses a `cashctl.db` from 0.5.0 or earlier and reads nothing
+  in it, so before upgrading use 0.5.0 to redeem or send every held token and
+  pay out your circle wallets. Then move the file out of the config directory
+  (0.5.0 can still open it), run `cashctl init` and add your wallets again; a
+  key kept only in that file does not carry over, one in an ncli vault does.
+  ([#129](https://github.com/ohstr/cashctl/pull/129))
+- **Breaking:** Talks to Hubs only over NIP-CASH's private transport, and
+  refuses a bill whose mint signature is missing or doesn't match. A Hub too old
+  for either no longer works.
+  ([#24](https://github.com/ohstr/cashctl/pull/24), [#128](https://github.com/ohstr/cashctl/pull/128))
+- **Breaking:** Changes `join` to take only a signed `circlehub1` string, no
+  longer a `nostr+walletconnect://` URI. Scripts must also pass `--max-receive`
+  when the Hub sets no default, and `--backup-file` or `--accept-no-rotation`
+  when it can't rotate keys.
+  ([#132](https://github.com/ohstr/cashctl/pull/132))
+- **Breaking:** Renames `cash list-recipients` to `cash status`, which shows
+  only your own allocation; `--all` adds the other recipients.
+  ([#24](https://github.com/ohstr/cashctl/pull/24), [#70](https://github.com/ohstr/cashctl/pull/70),
+  [#75](https://github.com/ohstr/cashctl/pull/75))
+- **Breaking:** Adds three error codes: `indeterminate` (exit 8: check before
+  retrying, as a retry may pay twice), `exists` (exit 9) and `spent` (exit 10).
+  Some cases that used to exit with another code now use them.
+  ([#70](https://github.com/ohstr/cashctl/pull/70), [#72](https://github.com/ohstr/cashctl/pull/72),
+  [#78](https://github.com/ohstr/cashctl/pull/78), [#86](https://github.com/ohstr/cashctl/pull/86))
+- **Breaking:** Adds holding statuses that scripts must accept: `spent`,
+  `expired`, `reclaimed`, `redeeming`, `withdrawn`, `zap_claiming`,
+  `not_received` and `duplicate`.
+  ([#78](https://github.com/ohstr/cashctl/pull/78), [#135](https://github.com/ohstr/cashctl/pull/135),
+  [#137](https://github.com/ohstr/cashctl/pull/137), [#147](https://github.com/ohstr/cashctl/pull/147),
+  [#149](https://github.com/ohstr/cashctl/pull/149))
+- **Breaking:** Renames `last_known_balance_mloki` to
+  `last_known_balance_millis` in `--json`, and gives a new cash note's secret
+  only in `cash_to_send`, never in `target_resolved`.
+  ([#85](https://github.com/ohstr/cashctl/pull/85), [#103](https://github.com/ohstr/cashctl/pull/103),
+  [#129](https://github.com/ohstr/cashctl/pull/129))
+- **Breaking:** Requires `redeem --amount` with an `--invoice` that names no
+  amount, and refuses it with one that does.
+  ([#38](https://github.com/ohstr/cashctl/pull/38))
+- **Breaking:** Requires `--force` for `connect rm` on a circle wallet, whose
+  balance could be stranded.
+  ([#147](https://github.com/ohstr/cashctl/pull/147))
+- **Breaking:** Rejects `redeem --transport` and `wallet protect --connection`,
+  which did nothing.
+  ([#24](https://github.com/ohstr/cashctl/pull/24))
+- Waits up to 62 s for a clear answer in `transfer`, `consolidate` and
+  `wallet protect` before exiting 8; `--no-wait` exits at once.
+  ([#147](https://github.com/ohstr/cashctl/pull/147))
+- Acts on every eligible token in `wallet protect` and `cash status` when you
+  name none, instead of refusing as ambiguous.
+  ([#38](https://github.com/ohstr/cashctl/pull/38))
+- Joins circles privately, so other members can't see who joined, with a
+  connection key made on your device and never sent.
+  ([#86](https://github.com/ohstr/cashctl/pull/86), [#112](https://github.com/ohstr/cashctl/pull/112),
+  [#132](https://github.com/ohstr/cashctl/pull/132))
+- Refuses a redeem when the Hub raised the bill's fee after you received it.
+  ([#120](https://github.com/ohstr/cashctl/pull/120))
+- Refuses to receive a bill in another currency than loki, such as satscash.
+  ([#166](https://github.com/ohstr/cashctl/pull/166), [#167](https://github.com/ohstr/cashctl/pull/167))
+- Refuses to merge an expired bill with a healthy one, which would take the
+  earlier expiry.
+  ([#41](https://github.com/ohstr/cashctl/pull/41))
+- Makes an existing config directory private (0700) on first use.
+  ([#118](https://github.com/ohstr/cashctl/pull/118))
+- Builds with nmilat v0.5.0 and Go 1.26.12, which fixes known standard-library
+  vulnerabilities.
+  ([#64](https://github.com/ohstr/cashctl/pull/64), [#147](https://github.com/ohstr/cashctl/pull/147),
+  [#170](https://github.com/ohstr/cashctl/pull/170), [#176](https://github.com/ohstr/cashctl/pull/176))
+
+### Fixed
+
+- Fixes a wallet reply signed by another key being accepted, which could fake a
+  payment or point a redeem at someone else's invoice.
+  ([#110](https://github.com/ohstr/cashctl/pull/110))
+- Fixes `consolidate` failing on cash notes, on bills from different Hubs that
+  share a minter, and on more bills than the Hub takes in one call.
+  ([#24](https://github.com/ohstr/cashctl/pull/24), [#73](https://github.com/ohstr/cashctl/pull/73),
+  [#83](https://github.com/ohstr/cashctl/pull/83))
+- Fixes a bill lost when the Hub moved it but saving it here failed; cashctl now
+  prints the full `<token>#<secret>` to keep, as `recovery` in `--json`.
+  ([#27](https://github.com/ohstr/cashctl/pull/27), [#124](https://github.com/ohstr/cashctl/pull/124))
+- Fixes the same bill being counted twice when received in two spellings.
+  ([#149](https://github.com/ohstr/cashctl/pull/149))
+- Fixes a Hub's text injecting terminal escape sequences into the output.
+  ([#30](https://github.com/ohstr/cashctl/pull/30), [#36](https://github.com/ohstr/cashctl/pull/36))
+- Fixes NIP-05 lookups following redirects and reading responses of any size.
+  ([#28](https://github.com/ohstr/cashctl/pull/28))
+- Fixes two cashctl processes overwriting each other's changes.
+  ([#32](https://github.com/ohstr/cashctl/pull/32), [#35](https://github.com/ohstr/cashctl/pull/35))
+- Fixes `wallet balance --breakdown` dropping a circle wallet's last known
+  balance when its Hub refuses the request.
+  ([#51](https://github.com/ohstr/cashctl/pull/51))
+- Fixes the vault password prompt failing when input is piped into the command.
+  ([#157](https://github.com/ohstr/cashctl/pull/157))
+
 ## [0.7.0-rc.15]
 
 ### Changed
