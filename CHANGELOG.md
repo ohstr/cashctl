@@ -149,7 +149,7 @@ before upgrading, as described under Changed.
 - Builds with nmilat v0.5.0 and Go 1.26.12, which fixes known standard-library
   vulnerabilities.
   ([#64](https://github.com/ohstr/cashctl/pull/64), [#147](https://github.com/ohstr/cashctl/pull/147),
-  [#170](https://github.com/ohstr/cashctl/pull/170), [#176](https://github.com/ohstr/cashctl/pull/176))
+  [#170](https://github.com/ohstr/cashctl/pull/170), [#176](https://github.com/ohstr/cashctl/pull/176), [#177](https://github.com/ohstr/cashctl/pull/177))
 
 ### Fixed
 
