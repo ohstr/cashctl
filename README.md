@@ -474,18 +474,20 @@ cashctl skills install --dir <dir>   # copy into your agent's skills dir
 ## Configuration
 
 State lives under `$XDG_CONFIG_HOME/cashctl` (or `~/.config/cashctl` on
-Linux/macOS) in a single SQLite database, `cashctl.db` (0600 — it can hold
-a plaintext identity key and cash-mode spending secrets). Override the
-location with `--config-dir`. Set `NO_COLOR` to disable ANSI color on
+Linux/macOS) in SQLite databases (0600): `cashctl.db` holds your identity
+(the key can be in plaintext) and settings, and `pocket.db` and
+`pocket-cache.db` hold your cash, encrypted to that identity. You need all
+of them to spend, so back up the whole directory. Override the location with
+`--config-dir`. Set `NO_COLOR` to disable ANSI color on
 stderr. `--pow-max <bits>` caps the proof of work cashctl does when a Hub's
 relays ask for it (default difficulty 28; also `CASHCTL_POW_MAX`, or
 `cashctl config set pow_max_difficulty <bits>`); above it, nothing is sent.
 
-**Breaking, if you used a pre-release build**: `cashctl.db` replaces the
-three flat JSON files (`identity.json`, `connections.json`, `ledger.json`)
-earlier builds used — no migration path, no dual-read. If you have
-existing state in those files, back them up before upgrading; cashctl
-won't see them anymore.
+**Breaking, if you used 0.5.0 or older**: this version refuses a 0.5.0
+`cashctl.db` and does not read the JSON files (`identity.json`,
+`connections.json`, `ledger.json`) of earlier builds. Redeem or send all
+your cash and pay out circle wallets with the old version before you
+upgrade.
 
 If you point `init` at an [ncli](https://github.com/ohstr/ncli) vault,
 `cashctl` only reads it. Your vault stays at its own usual path, unaffected.

@@ -1,8 +1,10 @@
 # cashctl.db
 
-cashctl keeps all its state in one SQLite file, `cashctl.db`, under the config directory (`--config-dir`,
-else `$XDG_CONFIG_HOME/cashctl`), mode 0600. It holds the identity key and cash secrets in the clear: back it up
-like a wallet, and keep it until every open call and withdrawal is finished.
+cashctl keeps its identity, connections and settings in a SQLite file, `cashctl.db`, under the config directory
+(`--config-dir`, else `$XDG_CONFIG_HOME/cashctl`), mode 0600. Your bills live beside it in the Cash Pocket:
+`pocket-cache.db`, the full ledger encrypted to your identity, and `pocket.db`, the copy that syncs. `cashctl.db`
+can hold the identity key in the clear, and the pocket can't be opened without that key: back up the whole
+directory like a wallet, and keep it until every open call and withdrawal is finished.
 
 The file records its schema in `meta.schema_version`. This cashctl writes version **4**.
 
