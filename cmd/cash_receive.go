@@ -377,6 +377,9 @@ func receiveConnectionKeyToken(cmd *cobra.Command, input string, tok nipcash.Tok
 	}
 	_ = l.SetStatus(added.ID, ledger.StatusZapClaiming)
 	if err := l.Save(); err != nil {
+		if errors.Is(err, ledger.ErrAlreadyHeld) {
+			return output.ConflictError(cmd, input, err)
+		}
 		return output.RuntimeError(cmd, err)
 	}
 
