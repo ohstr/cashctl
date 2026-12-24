@@ -3,11 +3,11 @@ package pocket
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"strconv"
 
 	_ "modernc.org/sqlite" // pure-Go sqlite driver, as internal/store uses
 
-	"github.com/ohstr/cashctl/internal/ledger"
 	"github.com/ohstr/nmilat/nipCP"
 )
 
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
 -- cashctl.db history table. Display-only (cashctl wallet history) — sealed so
 -- amounts/counterparties are not cleartext at rest, but no funds logic reads it, so
 -- its load is best-effort (a decode failure skips history rather than failing the
--- whole ledger load). Written in the PersistLedger snapshot like the others.
+-- whole ledger load). Appended to by Save.
 CREATE TABLE IF NOT EXISTS history_log (
   id         INTEGER PRIMARY KEY CHECK (id = 0),
   sealed     TEXT NOT NULL,
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS entries_full (
 
 -- orders_full / withdrawals_full hold the FAITHFUL ledger.Order / ledger.Withdrawal
 -- (NIP-44-sealed, encrypt-to-self — Notify/OrderJSON/QuoteJSON secrets never cleartext,
--- risk 17), a separate lazily-loaded collection (NOT part of PersistLedger's
+-- risk 17), a separate lazily-loaded collection (NOT part of Save's
 -- entry/call snapshot). order_id/call_id are handles (not secrets) kept as indexed
 -- columns so FindOrder/OrderForCall are indexed; the secret fields live in sealed.
 -- Per-row sealed CRUD (standalone PutOrder) + a Save staged-flush mirror the old
@@ -141,12 +141,23 @@ CREATE INDEX IF NOT EXISTS idx_withdrawals_full_call ON withdrawals_full(call_id
 // _txlock=immediate makes every db.Begin() issue BEGIN IMMEDIATE, so a write
 // transaction takes the RESERVED (write) lock up front instead of starting
 // DEFERRED and upgrading from SHARED on its first write. All three explicit
-// transactions here (PersistLedger, Fold, Rebuild) are writes, so without this two
+// transactions here (saveTx, Fold, Rebuild) are writes, so without this two
 // genuinely-concurrent Saves could each hold SHARED and deadlock trying to upgrade —
 // surfacing a raw SQLITE_BUSY after busy_timeout rather than serializing. With
-// IMMEDIATE the second writer simply waits on busy_timeout(5000) and proceeds; the
-// store_version CAS still refuses a stale writer (fail-closed, no clobber).
+// IMMEDIATE the second writer simply waits on busy_timeout(5000) and proceeds; Save
+// still refuses to write over a row changed since it was loaded.
+//
+// The file is 0600 like cashctl.db: created so, and restricted if an earlier
+// version left it readable. SQLite gives its journal the database's mode.
 func OpenCache(path string) (*Cache, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the wallet's own directory
+	if err != nil {
+		return nil, fmt.Errorf("pocket: open cache %s: %w", path, err)
+	}
+	_ = f.Close()
+	if err := os.Chmod(path, 0o600); err != nil {
+		return nil, fmt.Errorf("pocket: restrict cache %s: %w", path, err)
+	}
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("pocket: open cache %s: %w", path, err)
@@ -663,23 +674,30 @@ func oneSealedWithdrawal(rows *sql.Rows, qerr error) (SealedWithdrawalRow, bool,
 	return all[0], true, nil
 }
 
-// ---- atomic faithful-ledger persist (the A' Save backend) ----
+// ---- atomic faithful-ledger persist (the A' Save backend, save.go) ----
 
-// SealedEntry/SealedCall/SealedHandoff are the already-sealed rows PersistLedger
-// writes — the caller seals the ledger.Entry/Call/Handoff (sealedcall.go), this
-// just stores the ciphertext.
-type SealedEntry struct{ ID, W, Sealed string }
-type SealedCall struct{ RequestID, Sealed string }
-type SealedHandoff struct {
-	ID     int64
-	Sealed string
+// sealedInOrder returns one sealed table's blobs in the order their rows were
+// first written.
+func (c *Cache) sealedInOrder(table string) ([]string, error) {
+	rows, err := c.db.Query(`SELECT sealed FROM ` + table + ` ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var blob string
+		if err := rows.Scan(&blob); err != nil {
+			return nil, err
+		}
+		out = append(out, blob)
+	}
+	return out, rows.Err()
 }
 
-// StoreVersion is the whole-store optimistic-concurrency token. PersistLedger
-// bumps it on every successful save; OpenLedgerStore captures it at load and
-// passes it back, so a save whose caller loaded an older version (another cashctl
-// process wrote in between) is refused with ledger.ErrConcurrentUpdate instead of
-// clobbering it. 0 (default/absent) is a fresh store.
+// StoreVersion counts the saves made to the sealed tables. A load compares it
+// before and after reading them to catch a save that landed in between. cashctl
+// 0.7.0 and earlier also refuse to save over a version they did not load.
 func (c *Cache) StoreVersion() (int64, error) {
 	v, err := c.metaGet("store_version")
 	if err != nil || v == "" {
@@ -692,101 +710,20 @@ func (c *Cache) StoreVersion() (int64, error) {
 	return n, nil
 }
 
-// PersistLedger writes the full faithful ledger state (entries_full, pending_calls,
-// handoffs) in ONE transaction — matching the old cashctl.db ledger's atomic
-// whole-table Save, so a crash mid-save leaves the previous state intact rather
-// than a half-written mix (e.g. a source marked spent with its pending call not
-// yet durable). It is a full replace of the current state: delete-all then insert
-// the caller's current rows, atomically.
-//
-// Multi-process concurrency (the plan's #14 — adversarial-confirmed): the delete-all
-// is guarded by an optimistic-concurrency compare-and-set on store_version, read
-// INSIDE the tx so check-and-bump is atomic. If another cashctl process wrote since
-// this store loaded (disk version != expectedVersion), the save is refused with
-// ledger.ErrConcurrentUpdate and NOTHING is overwritten — closing the stranding
-// bug where a stale process's blind delete erased another's written-ahead call.
-// A whole-store counter is coarser than the old ledger's per-call version but
-// strictly stronger: ANY concurrent write is caught, so it subsumes both the old
-// per-call CAS and refuseForeignOpenCall (R-CP-10) in one guard. Returns the new
-// store version on success.
-func (c *Cache) PersistLedger(entries []SealedEntry, calls []SealedCall, handoffs []SealedHandoff, stagedOrders []SealedOrderRow, stagedWithdrawals []SealedWithdrawalRow, historyBlob string, now, expectedVersion int64) (int64, error) {
+// saveTx runs write in one write-locked transaction and bumps the store
+// version. Any error leaves the store as it was.
+func (c *Cache) saveTx(write func(tx *sql.Tx) error) error {
 	tx, err := c.db.Begin()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	var cur int64
-	var curStr string
-	switch err := tx.QueryRow(`SELECT value FROM meta WHERE key = 'store_version'`).Scan(&curStr); err {
-	case sql.ErrNoRows:
-		cur = 0
-	case nil:
-		if cur, err = strconv.ParseInt(curStr, 10, 64); err != nil {
-			return 0, fmt.Errorf("pocket: store_version %q: %w", curStr, err)
-		}
-	default:
-		return 0, err
+	if err := write(tx); err != nil {
+		return err
 	}
-	if cur != expectedVersion {
-		return 0, fmt.Errorf("%w (pocket store at v%d, this command loaded v%d)", ledger.ErrConcurrentUpdate, cur, expectedVersion)
+	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES('store_version', '1')
+		ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`); err != nil {
+		return err
 	}
-
-	for _, t := range []string{"entries_full", "pending_calls", "handoffs"} {
-		if _, err := tx.Exec(`DELETE FROM ` + t); err != nil {
-			return 0, err
-		}
-	}
-	for _, e := range entries {
-		if _, err := tx.Exec(`INSERT INTO entries_full(id, w, sealed, updated_at) VALUES(?,?,?,?)`, e.ID, e.W, e.Sealed, now); err != nil {
-			return 0, err
-		}
-	}
-	for _, cl := range calls {
-		if _, err := tx.Exec(`INSERT INTO pending_calls(request_id, sealed, updated_at) VALUES(?,?,?)`, cl.RequestID, cl.Sealed, now); err != nil {
-			return 0, err
-		}
-	}
-	for _, h := range handoffs {
-		if _, err := tx.Exec(`INSERT INTO handoffs(id, sealed, updated_at) VALUES(?,?,?)`, h.ID, h.Sealed, now); err != nil {
-			return 0, err
-		}
-	}
-	// history_log is a single sealed blob (id=0), snapshotted like the above; an
-	// empty log writes no row (an empty slice is not sealable — see sealHistoryLog).
-	if _, err := tx.Exec(`DELETE FROM history_log`); err != nil {
-		return 0, err
-	}
-	if historyBlob != "" {
-		if _, err := tx.Exec(`INSERT INTO history_log(id, sealed, updated_at) VALUES(0, ?, ?)`, historyBlob, now); err != nil {
-			return 0, err
-		}
-	}
-	// Orders/withdrawals are a SEPARATE collection (not the delete-all snapshot):
-	// staged ones are UPSERTed in this same tx so an order/withdrawal and the call
-	// that places it land atomically (mirrors the old ledger's ledger.go:732).
-	for _, o := range stagedOrders {
-		if _, err := tx.Exec(`INSERT INTO orders_full(order_id, call_id, sealed, created_at, updated_at) VALUES(?,?,?,?,?)
-			ON CONFLICT(order_id) DO UPDATE SET call_id=excluded.call_id, sealed=excluded.sealed, updated_at=excluded.updated_at`,
-			o.OrderID, o.CallID, o.Sealed, now, now); err != nil {
-			return 0, err
-		}
-	}
-	for _, w := range stagedWithdrawals {
-		if _, err := tx.Exec(`INSERT INTO withdrawals_full(withdrawal_id, call_id, sealed, updated_at) VALUES(?,?,?,?)
-			ON CONFLICT(withdrawal_id) DO UPDATE SET call_id=excluded.call_id, sealed=excluded.sealed, updated_at=excluded.updated_at`,
-			w.WithdrawalID, w.CallID, w.Sealed, now); err != nil {
-			return 0, err
-		}
-	}
-
-	newV := expectedVersion + 1
-	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES('store_version', ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, strconv.FormatInt(newV, 10)); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return newV, nil
+	return tx.Commit()
 }

@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.7.1]
+
+Upgrade if you ever run several cashctl commands at once on one wallet: 0.7.0
+could lose track of a bill.
+
+### Fixed
+
+- Keeps every record when several commands run at once on one wallet. A command
+  that started while another was saving could erase what that one had just
+  recorded, such as a bill it received. Commands on different bills no longer
+  stop each other either, and two on the same bill still can't both spend it.
+  ([#178](https://github.com/ohstr/cashctl/pull/178))
+- Makes `pocket-cache.db` readable only by you, like the wallet's other files.
+  Its secrets were already encrypted. An existing file is fixed the next time
+  cashctl opens it.
+  ([#178](https://github.com/ohstr/cashctl/pull/178))
+- Lists bills in the order you received them.
+  ([#178](https://github.com/ohstr/cashctl/pull/178))
+- Says "this token is already in your ledger" when two commands receive the
+  same bill at once, instead of an internal error.
+  ([#178](https://github.com/ohstr/cashctl/pull/178))
+- Checks a bill under the key given with `receive --as pubkey:<key>`, which was
+  ignored, so a bill addressed to that key was refused.
+  ([#178](https://github.com/ohstr/cashctl/pull/178))
+
 ## [0.7.0]
 
 Mint, order, zap and withdraw cash, keep it in a Cash Pocket, and recover any

@@ -419,6 +419,9 @@ func receiveZap(cmd *cobra.Command, ev *nip01.Event, raw string) error {
 		}
 		_ = l.SetStatus(claimed.ID, ledger.StatusZapClaiming)
 		if err := l.Save(); err != nil {
+			if errors.Is(err, ledger.ErrAlreadyHeld) {
+				return output.ConflictError(cmd, "", err)
+			}
 			return output.RuntimeError(cmd, err)
 		}
 	}

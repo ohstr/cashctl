@@ -223,21 +223,16 @@ func unroledSecret(e nipCP.Entry) string {
 // display); this adds the importable held bills to entries_full (for spending).
 // It loads the sealed ledger, Adds each importable held bill the device doesn't
 // already hold (dedup by wallet pubkey), and persists via the LedgerStore
-// (sealing + the store_version CAS + byte-identical reload). One-way and
+// (sealing, the per-row concurrency check, byte-identical reload). One-way and
 // idempotent: a re-sync adds nothing new; a bill already held is not duplicated.
 // p must be the full Pocket (Open), not OpenLedgerOnly. Returns the count made
 // spendable. Spends are still arbitrated by the Hub; this only makes the bill
 // visible to token selection.
 func (p *Pocket) ImportHeld(ctx context.Context, entries []nipCP.Entry) (int, error) {
-	l, err := loadLedger(p)
+	ls, err := newLedgerStore(ctx, p)
 	if err != nil {
 		return 0, err
 	}
-	version, err := p.Cache.StoreVersion()
-	if err != nil {
-		return 0, err
-	}
-	ls := &LedgerStore{Ledger: l, p: p, ctx: ctx, version: version}
 	have := make(map[string]bool, len(ls.Entries))
 	for i := range ls.Entries {
 		if ls.Entries[i].WalletPubkey != "" {

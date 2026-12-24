@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ohstr/nmilat/nipcash"
@@ -11,6 +12,7 @@ import (
 	relayclient "github.com/ohstr/nmilat/relay/client"
 	"github.com/spf13/cobra"
 
+	"github.com/ohstr/cashctl/internal/credential"
 	"github.com/ohstr/cashctl/internal/ledger"
 	"github.com/ohstr/cashctl/internal/output"
 )
@@ -420,11 +422,18 @@ func outcomeIndex(outcomes []redeemOutcome, id string) int {
 // token string is all there is.
 //
 // An embedded secret means cash-mode and IS the authorization (NIP-CASH §Bearer
-// Items). Otherwise the bill is identity-bound and the local identity is what proves
-// control of it.
+// Items). Otherwise the bill is identity-bound: the --as pubkey: key proves control
+// of it when one is given, the local identity otherwise.
 func credentialForToken(cmd *cobra.Command, embeddedSecret string) (nipcash.Credential, error) {
 	if embeddedSecret != "" {
 		return nipcash.BySecret(embeddedSecret), nil
+	}
+	if as := asCredentialValue(cmd); strings.HasPrefix(as, "pubkey:") {
+		cred, err := credential.ParseCash(as)
+		if err != nil {
+			return nil, output.InvalidInputError(cmd, output.RedactSecretInput(as), err)
+		}
+		return cred, nil
 	}
 	return localCashCredential(cmd)
 }
